@@ -64,7 +64,23 @@
  * of the stack used by main.  Using the linker script method will repurpose the
  * stack that was used by main before the scheduler was started for use as the
  * interrupt stack after the scheduler has started. */
-#ifdef configISR_STACK_SIZE_WORDS
+#if ( configNUMBER_OF_CORES > 1 )
+    #ifndef configISR_STACK_SIZE_WORDS
+        #error "configISR_STACK_SIZE_WORDS must be defined when configNUMBER_OF_CORES > 1 so that each core has its own interrupt stack."
+    #endif
+
+    #ifndef configMSIP_BASE_ADDRESS
+        #error "configMSIP_BASE_ADDRESS must be defined when configNUMBER_OF_CORES > 1.  Set it to the address of the msip register of hart 0 (the CLINT base address on a standard CLINT)."
+    #endif
+
+static __attribute__( ( aligned( 16 ) ) ) StackType_t xISRStack[ configNUMBER_OF_CORES ][ configISR_STACK_SIZE_WORDS ] = { 0 };
+
+/* Top of the interrupt stack of each core, indexed by core ID. Filled in by
+ * xPortStartScheduler() before any core uses it. */
+StackType_t xISRStackTops[ configNUMBER_OF_CORES ] = { 0 };
+
+    #define portISR_STACK_FILL_BYTE    0xee
+#elif defined( configISR_STACK_SIZE_WORDS )
 static __attribute__( ( aligned( 16 ) ) ) StackType_t xISRStack[ configISR_STACK_SIZE_WORDS ] = { 0 };
 const StackType_t xISRStackTop = ( StackType_t ) &( xISRStack[ configISR_STACK_SIZE_WORDS & ~portBYTE_ALIGNMENT_MASK ] );
 
@@ -92,10 +108,13 @@ const uint64_t * pullNextTime = &ullNextTime;
 const size_t uxTimerIncrementsForOneTick = ( size_t ) ( ( configCPU_CLOCK_HZ ) / ( configTICK_RATE_HZ ) ); /* Assumes increment won't go over 32-bits. */
 volatile uint64_t * pullMachineTimerCompareRegister = NULL;
 
+#if ( configNUMBER_OF_CORES == 1 )
+
 /* Holds the critical nesting value - deliberately non-zero at start up to
  * ensure interrupts are not accidentally enabled before the scheduler starts. */
-size_t xCriticalNesting = ( size_t ) 0xaaaaaaaa;
-size_t * pxCriticalNesting = &xCriticalNesting;
+    size_t xCriticalNesting = ( size_t ) 0xaaaaaaaa;
+    size_t * pxCriticalNesting = &xCriticalNesting;
+#endif /* if ( configNUMBER_OF_CORES == 1 ) */
 
 /* Used to catch tasks that attempt to return from their implementing function. */
 size_t xTaskReturnAddress = ( size_t ) portTASK_RETURN_ADDRESS;
@@ -104,7 +123,7 @@ size_t xTaskReturnAddress = ( size_t ) portTASK_RETURN_ADDRESS;
  * stack checking.  A problem in the ISR stack will trigger an assert, not call
  * the stack overflow hook function (because the stack overflow hook is specific
  * to a task stack, not the ISR stack). */
-#if defined( configISR_STACK_SIZE_WORDS ) && ( configCHECK_FOR_STACK_OVERFLOW > 2 )
+#if defined( configISR_STACK_SIZE_WORDS ) && ( configCHECK_FOR_STACK_OVERFLOW > 2 ) && ( configNUMBER_OF_CORES == 1 )
     #warning "This path not tested, or even compiled yet."
 
     static const uint8_t ucExpectedStackBytes[] =
@@ -156,11 +175,193 @@ size_t xTaskReturnAddress = ( size_t ) portTASK_RETURN_ADDRESS;
 #endif /* ( configMTIME_BASE_ADDRESS != 0 ) && ( configMTIMECMP_BASE_ADDRESS != 0 ) */
 /*-----------------------------------------------------------*/
 
+#if ( configNUMBER_OF_CORES > 1 )
+
+/* A recursive spinlock.  The kernel only takes these locks with interrupts
+ * disabled on the calling core, so a core never needs to wait for itself. */
+    typedef struct xPORT_RECURSIVE_LOCK
+    {
+        uint32_t ulGate;          /* 0 when free, 1 when owned.  Only changed with atomic operations. */
+        BaseType_t xOwnerCore;    /* Core that owns the lock, or portNO_OWNER_CORE. */
+        UBaseType_t uxRecursion;  /* Number of times the owner has taken the lock. */
+    } PortRecursiveLock_t;
+
+    #define portNO_OWNER_CORE    ( ( BaseType_t ) -1 )
+    #define portLOCK_COUNT       2U
+
+    static PortRecursiveLock_t xPortLocks[ portLOCK_COUNT ] =
+    {
+        { 0U, portNO_OWNER_CORE, 0U },
+        { 0U, portNO_OWNER_CORE, 0U }
+    };
+
+/* Set by core 0 once the scheduler data and the interrupt stacks are ready,
+ * then by each secondary core once it can take a yield request. */
+    static volatile BaseType_t xPrimaryCoreReady = pdFALSE;
+    static volatile BaseType_t xSecondaryCoreReady[ configNUMBER_OF_CORES ] = { pdFALSE };
+
+/* Called from portASM.S. */
+    BaseType_t xPortIncrementTick( void );
+    void vPortClearSoftwareInterrupt( void );
+
+    static void prvWriteSoftwareInterrupt( BaseType_t xCoreID,
+                                           uint32_t ulValue )
+    {
+        volatile uint32_t * const pulMsip = ( volatile uint32_t * ) ( ( configMSIP_BASE_ADDRESS ) + ( ( size_t ) xCoreID * sizeof( uint32_t ) ) );
+
+        *pulMsip = ulValue;
+    }
+/*-----------------------------------------------------------*/
+
+    void vPortYieldCore( BaseType_t xCoreID )
+    {
+        configASSERT( ( xCoreID >= 0 ) && ( xCoreID < ( BaseType_t ) configNUMBER_OF_CORES ) );
+
+        /* Make the scheduler state written by this core visible before the
+         * other core takes the interrupt.  The interrupt stays pending while
+         * the target core has interrupts disabled, so this is also safe when
+         * xCoreID is the calling core. */
+        __asm volatile ( "fence iorw, iorw" ::: "memory" );
+        prvWriteSoftwareInterrupt( xCoreID, 1U );
+    }
+/*-----------------------------------------------------------*/
+
+    void vPortClearSoftwareInterrupt( void )
+    {
+        prvWriteSoftwareInterrupt( portGET_CORE_ID(), 0U );
+        __asm volatile ( "fence iorw, iorw" ::: "memory" );
+    }
+/*-----------------------------------------------------------*/
+
+    void vPortRecursiveLock( BaseType_t xCoreID,
+                             UBaseType_t uxLock,
+                             BaseType_t xAcquire )
+    {
+        PortRecursiveLock_t * const pxLock = &( xPortLocks[ uxLock ] );
+        uint32_t ulExpected;
+
+        configASSERT( ( xCoreID >= 0 ) && ( xCoreID < ( BaseType_t ) configNUMBER_OF_CORES ) );
+        configASSERT( uxLock < portLOCK_COUNT );
+
+        if( xAcquire != pdFALSE )
+        {
+            /* Only this core can set xOwnerCore to its own ID. */
+            if( __atomic_load_n( &( pxLock->xOwnerCore ), __ATOMIC_RELAXED ) == xCoreID )
+            {
+                pxLock->uxRecursion++;
+            }
+            else
+            {
+                /* Take the gate with compare-and-swap (lr/sc), which never
+                 * writes the gate unless it was free.  An unconditional swap
+                 * (amoswap) could overwrite the release store of the owner. */
+                for( ; ; )
+                {
+                    ulExpected = 0U;
+
+                    if( __atomic_compare_exchange_n( &( pxLock->ulGate ), &ulExpected, 1U, pdFALSE, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED ) != pdFALSE )
+                    {
+                        break;
+                    }
+
+                    while( __atomic_load_n( &( pxLock->ulGate ), __ATOMIC_RELAXED ) != 0U )
+                    {
+                        /* Wait without writing until the gate looks free. */
+                    }
+                }
+
+                configASSERT( pxLock->uxRecursion == 0U );
+                pxLock->uxRecursion = 1U;
+                __atomic_store_n( &( pxLock->xOwnerCore ), xCoreID, __ATOMIC_RELAXED );
+            }
+        }
+        else
+        {
+            configASSERT( __atomic_load_n( &( pxLock->xOwnerCore ), __ATOMIC_RELAXED ) == xCoreID );
+            configASSERT( pxLock->uxRecursion > 0U );
+
+            pxLock->uxRecursion--;
+
+            if( pxLock->uxRecursion == 0U )
+            {
+                __atomic_store_n( &( pxLock->xOwnerCore ), portNO_OWNER_CORE, __ATOMIC_RELAXED );
+                __atomic_store_n( &( pxLock->ulGate ), 0U, __ATOMIC_RELEASE );
+            }
+        }
+    }
+/*-----------------------------------------------------------*/
+
+    BaseType_t xPortIncrementTick( void )
+    {
+        BaseType_t xSwitchRequired;
+        UBaseType_t uxSavedInterruptStatus;
+
+        /* The SMP kernel requires the tick to be incremented inside a
+         * critical section. */
+        uxSavedInterruptStatus = taskENTER_CRITICAL_FROM_ISR();
+        xSwitchRequired = xTaskIncrementTick();
+        taskEXIT_CRITICAL_FROM_ISR( uxSavedInterruptStatus );
+
+        return xSwitchRequired;
+    }
+/*-----------------------------------------------------------*/
+
+    void vPortStartSecondaryCore( void )
+    {
+        extern void xPortStartFirstTask( void );
+        const BaseType_t xCoreID = portGET_CORE_ID();
+
+        configASSERT( ( xCoreID > 0 ) && ( xCoreID < ( BaseType_t ) configNUMBER_OF_CORES ) );
+
+        /* Wait until core 0 has started the scheduler. */
+        while( __atomic_load_n( &xPrimaryCoreReady, __ATOMIC_ACQUIRE ) == pdFALSE )
+        {
+        }
+
+        /* Discard any stale yield request, then enable software and external
+         * interrupts.  1<<3 for software interrupt, 1<<11 for external
+         * interrupt.  The tick interrupt is only enabled on core 0. */
+        vPortClearSoftwareInterrupt();
+        __asm volatile ( "csrs mie, %0" ::"r" ( 0x808 ) );
+
+        __atomic_store_n( &( xSecondaryCoreReady[ xCoreID ] ), pdTRUE, __ATOMIC_RELEASE );
+
+        xPortStartFirstTask();
+
+        /* Should not get here. */
+        for( ; ; )
+        {
+        }
+    }
+/*-----------------------------------------------------------*/
+
+#endif /* if ( configNUMBER_OF_CORES > 1 ) */
+
 BaseType_t xPortStartScheduler( void )
 {
     extern void xPortStartFirstTask( void );
 
-    #if ( configASSERT_DEFINED == 1 )
+    #if ( configNUMBER_OF_CORES > 1 )
+    {
+        BaseType_t xCoreID;
+
+        /* The tick interrupt is generated on the core that starts the
+         * scheduler, which must be core 0. */
+        configASSERT( portGET_CORE_ID() == 0 );
+
+        for( xCoreID = 0; xCoreID < ( BaseType_t ) configNUMBER_OF_CORES; xCoreID++ )
+        {
+            xISRStackTops[ xCoreID ] = ( StackType_t ) &( xISRStack[ xCoreID ][ configISR_STACK_SIZE_WORDS & ~portBYTE_ALIGNMENT_MASK ] );
+            configASSERT( ( xISRStackTops[ xCoreID ] & portBYTE_ALIGNMENT_MASK ) == 0 );
+        }
+
+        #if ( configASSERT_DEFINED == 1 )
+        {
+            memset( ( void * ) xISRStack, portISR_STACK_FILL_BYTE, sizeof( xISRStack ) );
+        }
+        #endif /* configASSERT_DEFINED */
+    }
+    #elif ( configASSERT_DEFINED == 1 )
     {
         /* Check alignment of the interrupt stack - which is the same as the
          * stack that was being used by main() prior to the scheduler being
@@ -188,6 +389,28 @@ BaseType_t xPortStartScheduler( void )
         __asm volatile ( "csrs mie, %0" ::"r" ( 0x880 ) );
     }
     #endif /* ( configMTIME_BASE_ADDRESS != 0 ) && ( configMTIMECMP_BASE_ADDRESS != 0 ) */
+
+    #if ( configNUMBER_OF_CORES > 1 )
+    {
+        BaseType_t xCoreID;
+
+        /* Discard any stale yield request, then enable the software
+         * interrupt used to request a yield (1<<3). */
+        vPortClearSoftwareInterrupt();
+        __asm volatile ( "csrs mie, %0" ::"r" ( 0x8 ) );
+
+        /* Release the secondary cores and wait until each of them can take
+         * a yield request. */
+        __atomic_store_n( &xPrimaryCoreReady, pdTRUE, __ATOMIC_RELEASE );
+
+        for( xCoreID = 1; xCoreID < ( BaseType_t ) configNUMBER_OF_CORES; xCoreID++ )
+        {
+            while( __atomic_load_n( &( xSecondaryCoreReady[ xCoreID ] ), __ATOMIC_ACQUIRE ) == pdFALSE )
+            {
+            }
+        }
+    }
+    #endif /* if ( configNUMBER_OF_CORES > 1 ) */
 
     xPortStartFirstTask();
 

@@ -90,51 +90,152 @@ typedef portUBASE_TYPE   TickType_t;
 /*-----------------------------------------------------------*/
 
 /* Scheduler utilities. */
-extern void vTaskSwitchContext( void );
-#define portYIELD()                __asm volatile ( "ecall" );
-#define portEND_SWITCHING_ISR( xSwitchRequired ) \
-    do                                           \
-    {                                            \
-        if( xSwitchRequired != pdFALSE )         \
-        {                                        \
-            traceISR_EXIT_TO_SCHEDULER();        \
-            vTaskSwitchContext();                \
-        }                                        \
-        else                                     \
-        {                                        \
-            traceISR_EXIT();                     \
-        }                                        \
+#define portYIELD()    __asm volatile ( "ecall" );
+
+#if ( configNUMBER_OF_CORES == 1 )
+    extern void vTaskSwitchContext( void );
+    #define portEND_SWITCHING_ISR( xSwitchRequired ) \
+    do                                               \
+    {                                                \
+        if( xSwitchRequired != pdFALSE )             \
+        {                                            \
+            traceISR_EXIT_TO_SCHEDULER();            \
+            vTaskSwitchContext();                    \
+        }                                            \
+        else                                         \
+        {                                            \
+            traceISR_EXIT();                         \
+        }                                            \
     } while( 0 )
+#else /* if ( configNUMBER_OF_CORES == 1 ) */
+    extern void vTaskSwitchContext( BaseType_t xCoreID );
+    #define portEND_SWITCHING_ISR( xSwitchRequired )        \
+    do                                                      \
+    {                                                       \
+        if( xSwitchRequired != pdFALSE )                    \
+        {                                                   \
+            traceISR_EXIT_TO_SCHEDULER();                   \
+            vTaskSwitchContext( portGET_CORE_ID() );        \
+        }                                                   \
+        else                                                \
+        {                                                   \
+            traceISR_EXIT();                                \
+        }                                                   \
+    } while( 0 )
+#endif /* if ( configNUMBER_OF_CORES == 1 ) */
 #define portYIELD_FROM_ISR( x )    portEND_SWITCHING_ISR( x )
 /*-----------------------------------------------------------*/
 
 /* Critical section management. */
-#define portCRITICAL_NESTING_IN_TCB    0
-
 #define portDISABLE_INTERRUPTS()                                   __asm volatile ( "csrc mstatus, 8" )
 #define portENABLE_INTERRUPTS()                                    __asm volatile ( "csrs mstatus, 8" )
 
-extern size_t xCriticalNesting;
-#define portENTER_CRITICAL()      \
-    {                             \
-        portDISABLE_INTERRUPTS(); \
-        xCriticalNesting++;       \
+#if ( configNUMBER_OF_CORES == 1 )
+    #define portCRITICAL_NESTING_IN_TCB    0
+
+    extern size_t xCriticalNesting;
+    #define portENTER_CRITICAL()      \
+    {                                 \
+        portDISABLE_INTERRUPTS();     \
+        xCriticalNesting++;           \
     }
 
-#define portEXIT_CRITICAL()          \
-    {                                \
-        xCriticalNesting--;          \
-        if( xCriticalNesting == 0 )  \
-        {                            \
-            portENABLE_INTERRUPTS(); \
-        }                            \
+    #define portEXIT_CRITICAL()          \
+    {                                    \
+        xCriticalNesting--;              \
+        if( xCriticalNesting == 0 )      \
+        {                                \
+            portENABLE_INTERRUPTS();     \
+        }                                \
+    }
+#endif /* if ( configNUMBER_OF_CORES == 1 ) */
+/*-----------------------------------------------------------*/
+
+/* Symmetric multiprocessing (SMP) support.
+ *
+ * Each hart is one FreeRTOS core and the core ID is the value of mhartid, so
+ * the harts used by FreeRTOS must be numbered 0 to configNUMBER_OF_CORES - 1.
+ * A core is asked to yield by setting its machine software interrupt pending
+ * bit (the msip register in the CLINT), the tick interrupt is generated on
+ * core 0 only, and the critical nesting count is held in the TCB of the task
+ * running on each core.  See the "SMP" section of readme.txt for the start up
+ * sequence the application must follow. */
+#if ( configNUMBER_OF_CORES > 1 )
+
+    #ifndef __riscv_atomic
+        #error "configNUMBER_OF_CORES > 1 requires the RISC-V A (atomic) extension."
+    #endif
+
+    #define portCRITICAL_NESTING_IN_TCB    1
+
+    static inline __attribute__( ( always_inline ) ) BaseType_t xPortGetCoreID( void )
+    {
+        UBaseType_t uxHartId;
+
+        __asm volatile ( "csrr %0, mhartid" : "=r" ( uxHartId ) );
+
+        return ( BaseType_t ) uxHartId;
     }
 
+    static inline __attribute__( ( always_inline ) ) UBaseType_t uxPortSetInterruptMask( void )
+    {
+        UBaseType_t uxMstatus;
+
+        /* Clear mstatus.MIE and return its previous value (0 or 8). */
+        __asm volatile ( "csrrci %0, mstatus, 8" : "=r" ( uxMstatus )::"memory" );
+
+        return uxMstatus & ( UBaseType_t ) 8U;
+    }
+
+    static inline __attribute__( ( always_inline ) ) void vPortClearInterruptMask( UBaseType_t uxMask )
+    {
+        /* uxMask is 8 if mstatus.MIE was set when the mask was taken. */
+        __asm volatile ( "csrs mstatus, %0" ::"r" ( uxMask ) : "memory" );
+    }
+
+    extern void vPortYieldCore( BaseType_t xCoreID );
+    extern void vPortRecursiveLock( BaseType_t xCoreID,
+                                    UBaseType_t uxLock,
+                                    BaseType_t xAcquire );
+    extern void vTaskEnterCritical( void );
+    extern void vTaskExitCritical( void );
+    extern UBaseType_t vTaskEnterCriticalFromISR( void );
+    extern void vTaskExitCriticalFromISR( UBaseType_t uxSavedInterruptStatus );
+
+    #define portGET_CORE_ID()                         xPortGetCoreID()
+    #define portYIELD_CORE( xCoreID )                 vPortYieldCore( xCoreID )
+
+    #define portSET_INTERRUPT_MASK()                  uxPortSetInterruptMask()
+    #define portCLEAR_INTERRUPT_MASK( x )             vPortClearInterruptMask( x )
+    #define portSET_INTERRUPT_MASK_FROM_ISR()         uxPortSetInterruptMask()
+    #define portCLEAR_INTERRUPT_MASK_FROM_ISR( x )    vPortClearInterruptMask( x )
+
+    #define portENTER_CRITICAL()                      vTaskEnterCritical()
+    #define portEXIT_CRITICAL()                       vTaskExitCritical()
+    #define portENTER_CRITICAL_FROM_ISR()             vTaskEnterCriticalFromISR()
+    #define portEXIT_CRITICAL_FROM_ISR( x )           vTaskExitCriticalFromISR( x )
+
+    #define portTASK_LOCK    ( ( UBaseType_t ) 0U )
+    #define portISR_LOCK     ( ( UBaseType_t ) 1U )
+    #define portGET_TASK_LOCK( xCoreID )        vPortRecursiveLock( ( xCoreID ), portTASK_LOCK, pdTRUE )
+    #define portRELEASE_TASK_LOCK( xCoreID )    vPortRecursiveLock( ( xCoreID ), portTASK_LOCK, pdFALSE )
+    #define portGET_ISR_LOCK( xCoreID )         vPortRecursiveLock( ( xCoreID ), portISR_LOCK, pdTRUE )
+    #define portRELEASE_ISR_LOCK( xCoreID )     vPortRecursiveLock( ( xCoreID ), portISR_LOCK, pdFALSE )
+
+    /* Called by each secondary core, after its own initialisation, to enter
+     * the scheduler.  Does not return. */
+    extern void vPortStartSecondaryCore( void );
+
+#endif /* if ( configNUMBER_OF_CORES > 1 ) */
 /*-----------------------------------------------------------*/
 
 /* Architecture specific optimisations. */
 #ifndef configUSE_PORT_OPTIMISED_TASK_SELECTION
-    #define configUSE_PORT_OPTIMISED_TASK_SELECTION    1
+    #if ( configNUMBER_OF_CORES == 1 )
+        #define configUSE_PORT_OPTIMISED_TASK_SELECTION    1
+    #else
+        #define configUSE_PORT_OPTIMISED_TASK_SELECTION    0 /* Not supported by the SMP kernel. */
+    #endif
 #endif
 
 #if ( configUSE_PORT_OPTIMISED_TASK_SELECTION == 1 )

@@ -22,6 +22,7 @@ AERR
 AIRCR
 ALMIEN
 ALMV
+amoswap
 ANDC
 andi
 ANDCCR
@@ -171,6 +172,7 @@ CRTV
 CSAAT
 CSDK
 csrr
+csrrci
 csrs
 csrw
 CTCR
@@ -525,6 +527,7 @@ MRTR
 MSBF
 MSDIS
 MSEN
+MSIP
 mspgcc
 msreq
 mstatus
@@ -540,6 +543,7 @@ mthi
 MTIOA
 MTIOB
 mtlo
+mtvec
 mtsr
 MVFACGU
 MVFACHI

@@ -25,14 +25,13 @@
  * https://github.com/FreeRTOS
  *
  */
+/* cspell:ignore MMIO DEVRT devrt */
 
-#ifndef __FREERTOS_RISC_V_EXTENSIONS_H__
-#define __FREERTOS_RISC_V_EXTENSIONS_H__
-#define portasmHAS_SIFIVE_CLINT 1
-#define portasmHAS_MTIME 1
-#define portasmADDITIONAL_CONTEXT_SIZE 0
-.macro portasmSAVE_ADDITIONAL_REGISTERS
-.endm
-.macro portasmRESTORE_ADDITIONAL_REGISTERS
-.endm
-#endif
+/* T-Head C920 (KS1).  The CLINT has mtimecmp and msip but no memory mapped
+ * mtime: the time CSR is read instead (see platform.c), and it counts at the
+ * core clock. */
+#define configCPU_CLOCK_HZ             1200000000
+#define configMTIME_BASE_ADDRESS       ( 0 )
+#define configMTIMECMP_BASE_ADDRESS    ( 0x04004000UL )
+#define configMSIP_BASE_ADDRESS        ( 0x04000000UL )
+#define configUSE_TICK_HOOK            1 /* platform.c: tick count to MMIO */

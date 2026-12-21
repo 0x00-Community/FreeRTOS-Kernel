@@ -37,14 +37,20 @@
     #define configENABLE_VPU 0
 #endif
 
+#ifndef configNUMBER_OF_CORES
+    #define configNUMBER_OF_CORES 1
+#endif
+
 #if __riscv_xlen == 64
-    #define portWORD_SIZE    8
-    #define store_x          sd
-    #define load_x           ld
+    #define portWORD_SIZE          8
+    #define portWORD_SIZE_SHIFT    3
+    #define store_x                sd
+    #define load_x                 ld
 #elif __riscv_xlen == 32
-    #define store_x          sw
-    #define load_x           lw
-    #define portWORD_SIZE    4
+    #define store_x                sw
+    #define load_x                 lw
+    #define portWORD_SIZE          4
+    #define portWORD_SIZE_SHIFT    2
 #else
     #error Assembler did not define __riscv_xlen
 #endif
@@ -118,10 +124,44 @@
 #endif
 /*-----------------------------------------------------------*/
 
-.extern pxCurrentTCB
-.extern xISRStackTop
-.extern xCriticalNesting
-.extern pxCriticalNesting
+#if( configNUMBER_OF_CORES == 1 )
+    .extern pxCurrentTCB
+    .extern xISRStackTop
+    .extern xCriticalNesting
+    .extern pxCriticalNesting
+#else
+    .extern pxCurrentTCBs
+    .extern xISRStackTops
+#endif
+/*-----------------------------------------------------------*/
+
+/* Load the TCB of the task running on this core into reg.  tmp is clobbered
+ * in SMP builds, where the core ID is the value of mhartid. */
+   .macro portcontextLOAD_CURRENT_TCB reg, tmp
+#if( configNUMBER_OF_CORES == 1 )
+load_x \reg, pxCurrentTCB
+#else
+csrr \tmp, mhartid
+slli \tmp, \tmp, portWORD_SIZE_SHIFT
+la \reg, pxCurrentTCBs
+add \reg, \reg, \tmp
+load_x \reg, 0( \reg )
+#endif
+   .endm
+/*-----------------------------------------------------------*/
+
+/* Switch sp to the interrupt stack of this core.  Clobbers t0 and t1. */
+   .macro portcontextLOAD_ISR_STACK
+#if( configNUMBER_OF_CORES == 1 )
+load_x sp, xISRStackTop
+#else
+csrr t0, mhartid
+slli t0, t0, portWORD_SIZE_SHIFT
+la t1, xISRStackTops
+add t1, t1, t0
+load_x sp, 0( t1 )
+#endif
+   .endm
 /*-----------------------------------------------------------*/
 
     .macro portcontexSAVE_FPU_CONTEXT
@@ -303,8 +343,10 @@ store_x x15, 13 * portWORD_SIZE( sp )
     store_x x31, 29 * portWORD_SIZE( sp )
 #endif /* ifndef __riscv_32e */
 
-load_x t0, xCriticalNesting                                   /* Load the value of xCriticalNesting into t0. */
-store_x t0, portCRITICAL_NESTING_OFFSET * portWORD_SIZE( sp ) /* Store the critical nesting value to the stack. */
+#if( configNUMBER_OF_CORES == 1 )
+    load_x t0, xCriticalNesting                                   /* Load the value of xCriticalNesting into t0. */
+    store_x t0, portCRITICAL_NESTING_OFFSET * portWORD_SIZE( sp ) /* Store the critical nesting value to the stack. */
+#endif /* In SMP builds the kernel holds the critical nesting count in the TCB. */
 
 #if( configENABLE_FPU == 1 )
     csrr t0, mstatus
@@ -363,8 +405,8 @@ portasmSAVE_ADDITIONAL_REGISTERS /* Defined in freertos_risc_v_chip_specific_ext
 4:
 #endif
 
-load_x t0, pxCurrentTCB          /* Load pxCurrentTCB. */
-store_x sp, 0 ( t0 )             /* Write sp to first TCB member. */
+portcontextLOAD_CURRENT_TCB t0, t1 /* Load pxCurrentTCB. */
+store_x sp, 0 ( t0 )               /* Write sp to first TCB member. */
 
    .endm
 /*-----------------------------------------------------------*/
@@ -375,7 +417,7 @@ csrr a0, mcause
 csrr a1, mepc
 addi a1, a1, 4          /* Synchronous so update exception return address to the instruction after the instruction that generated the exception. */
 store_x a1, 0 ( sp )    /* Save updated exception return address. */
-load_x sp, xISRStackTop /* Switch to ISR stack. */
+portcontextLOAD_ISR_STACK /* Switch to ISR stack. */
    .endm
 /*-----------------------------------------------------------*/
 
@@ -384,13 +426,13 @@ portcontextSAVE_CONTEXT_INTERNAL
 csrr a0, mcause
 csrr a1, mepc
 store_x a1, 0 ( sp )    /* Asynchronous interrupt so save unmodified exception return address. */
-load_x sp, xISRStackTop /* Switch to ISR stack. */
+portcontextLOAD_ISR_STACK /* Switch to ISR stack. */
    .endm
 /*-----------------------------------------------------------*/
 
    .macro portcontextRESTORE_CONTEXT
-load_x t1, pxCurrentTCB /* Load pxCurrentTCB. */
-load_x sp, 0 ( t1 )     /* Read sp from first TCB member. */
+portcontextLOAD_CURRENT_TCB t1, t0 /* Load pxCurrentTCB. */
+load_x sp, 0 ( t1 )                /* Read sp from first TCB member. */
 
 /* Load mepc with the address of the instruction in the task to run next. */
 load_x t0, 0 ( sp )
@@ -425,9 +467,11 @@ csrw mstatus, t3
 6:
 #endif /* ifdef portasmSTORE_FPU_CONTEXT */
 
-load_x t0, portCRITICAL_NESTING_OFFSET * portWORD_SIZE( sp ) /* Obtain xCriticalNesting value for this task from task's stack. */
-load_x t1, pxCriticalNesting                                 /* Load the address of xCriticalNesting into t1. */
-store_x t0, 0 ( t1 )                                         /* Restore the critical nesting value for this task. */
+#if( configNUMBER_OF_CORES == 1 )
+    load_x t0, portCRITICAL_NESTING_OFFSET * portWORD_SIZE( sp ) /* Obtain xCriticalNesting value for this task from task's stack. */
+    load_x t1, pxCriticalNesting                                 /* Load the address of xCriticalNesting into t1. */
+    store_x t0, 0 ( t1 )                                         /* Restore the critical nesting value for this task. */
+#endif
 
 load_x x1,  2  * portWORD_SIZE( sp )
 load_x x5,  3  * portWORD_SIZE( sp )

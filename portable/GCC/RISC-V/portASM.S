@@ -85,9 +85,16 @@ definitions. */
 .global freertos_risc_v_exception_handler
 .global freertos_risc_v_interrupt_handler
 .global freertos_risc_v_mtimer_interrupt_handler
+#if( configNUMBER_OF_CORES > 1 )
+    .global freertos_risc_v_msip_interrupt_handler
+#endif
 
 .extern vTaskSwitchContext
 .extern xTaskIncrementTick
+#if( configNUMBER_OF_CORES > 1 )
+    .extern xPortIncrementTick
+    .extern vPortClearSoftwareInterrupt
+#endif
 .extern pullMachineTimerCompareRegister
 .extern pullNextTime
 .extern uxTimerIncrementsForOneTick /* size_t type so 32-bit on 32-bit core and 64-bits on 64-bit core. */
@@ -95,6 +102,28 @@ definitions. */
 
 .weak freertos_risc_v_application_exception_handler
 .weak freertos_risc_v_application_interrupt_handler
+/*-----------------------------------------------------------*/
+
+/* Select the next task to run on this core.  In SMP builds
+ * vTaskSwitchContext() takes the ID of the calling core. */
+.macro portasmSWITCH_CONTEXT
+#if( configNUMBER_OF_CORES > 1 )
+    csrr a0, mhartid
+#endif
+    call vTaskSwitchContext
+    .endm
+/*-----------------------------------------------------------*/
+
+/* Increment the tick count; returns non-zero in a0 if a context switch is
+ * required.  In SMP builds the tick must be incremented inside a critical
+ * section, which xPortIncrementTick() in port.c takes care of. */
+.macro portasmINCREMENT_TICK
+#if( configNUMBER_OF_CORES > 1 )
+    call xPortIncrementTick
+#else
+    call xTaskIncrementTick
+#endif
+    .endm
 /*-----------------------------------------------------------*/
 
 .macro portUPDATE_MTIMER_COMPARE_REGISTER
@@ -252,7 +281,7 @@ chip_specific_stack_frame:              /* First add any chip specific registers
 /*-----------------------------------------------------------*/
 
 xPortStartFirstTask:
-    load_x  sp, pxCurrentTCB            /* Load pxCurrentTCB. */
+    portcontextLOAD_CURRENT_TCB sp, t0  /* Load pxCurrentTCB. */
     load_x  sp, 0( sp )                 /* Read sp from first TCB member. */
 
     load_x  x1, 0( sp ) /* Note for starting the scheduler the exception return address is used as the function return address. */
@@ -291,9 +320,11 @@ xPortStartFirstTask:
     load_x  x31, 29 * portWORD_SIZE( sp )   /* t6 */
 #endif
 
+#if( configNUMBER_OF_CORES == 1 )
     load_x  x5, portCRITICAL_NESTING_OFFSET * portWORD_SIZE( sp )    /* Obtain xCriticalNesting value for this task from task's stack. */
     load_x  x6, pxCriticalNesting           /* Load the address of xCriticalNesting into x6. */
     store_x x5, 0( x6 )                     /* Restore the critical nesting value for this task. */
+#endif
 
     load_x  x5, 3 * portWORD_SIZE( sp )     /* Initial x5 (t0) value. */
     load_x  x6, 4 * portWORD_SIZE( sp )     /* Initial x6 (t1) value. */
@@ -322,7 +353,7 @@ freertos_risc_v_exception_handler:
     /* a0 now contains mcause. */
     li t0, 11                           /* 11 == environment call. */
     bne a0, t0, other_exception         /* Not an M environment call, so some other exception. */
-    call vTaskSwitchContext
+    portasmSWITCH_CONTEXT
     portcontextRESTORE_CONTEXT
 
 other_exception:
@@ -341,12 +372,25 @@ freertos_risc_v_interrupt_handler:
 freertos_risc_v_mtimer_interrupt_handler:
     portcontextSAVE_INTERRUPT_CONTEXT
     portUPDATE_MTIMER_COMPARE_REGISTER
-    call xTaskIncrementTick
+    portasmINCREMENT_TICK
     beqz a0, exit_without_context_switch    /* Don't switch context if incrementing tick didn't unblock a task. */
-    call vTaskSwitchContext
+    portasmSWITCH_CONTEXT
 exit_without_context_switch:
     portcontextRESTORE_CONTEXT
 /*-----------------------------------------------------------*/
+
+#if( configNUMBER_OF_CORES > 1 )
+
+/* Machine software interrupt handler for use when interrupts are vectored. */
+.section .text.freertos_risc_v_msip_interrupt_handler
+freertos_risc_v_msip_interrupt_handler:
+    portcontextSAVE_INTERRUPT_CONTEXT
+    call vPortClearSoftwareInterrupt
+    portasmSWITCH_CONTEXT
+    portcontextRESTORE_CONTEXT
+/*-----------------------------------------------------------*/
+
+#endif /* configNUMBER_OF_CORES > 1 */
 
 .section .text.freertos_risc_v_trap_handler
 .align 8
@@ -360,16 +404,32 @@ freertos_risc_v_trap_handler:
 
 asynchronous_interrupt:
     store_x a1, 0( sp )                 /* Asynchronous interrupt so save unmodified exception return address. */
-    load_x sp, xISRStackTop             /* Switch to ISR stack. */
+    portcontextLOAD_ISR_STACK           /* Switch to ISR stack. */
     j handle_interrupt
 
 synchronous_exception:
     addi a1, a1, 4                      /* Synchronous so update exception return address to the instruction after the instruction that generated the exeption. */
     store_x a1, 0( sp )                 /* Save updated exception return address. */
-    load_x sp, xISRStackTop             /* Switch to ISR stack. */
+    portcontextLOAD_ISR_STACK           /* Switch to ISR stack. */
     j handle_exception
 
 handle_interrupt:
+#if( configNUMBER_OF_CORES > 1 )
+
+    test_if_msip:                       /* Another core (or this core) asked this core to yield. */
+        addi t0, x0, 1
+        slli t0, t0, __riscv_xlen - 1   /* LSB is already set, shift into MSB.  Shift 31 on 32-bit or 63 on 64-bit cores. */
+        addi t1, t0, 3                  /* 0x8000[]0003 == machine software interrupt. */
+        bne a0, t1, not_msip
+
+        call vPortClearSoftwareInterrupt
+        portasmSWITCH_CONTEXT
+        j processed_source
+
+    not_msip:
+
+#endif /* configNUMBER_OF_CORES > 1 */
+
 #if( portasmHAS_MTIME != 0 )
 
     test_if_mtimer:                     /* If there is a CLINT then the mtimer is used to generate the tick interrupt. */
@@ -379,9 +439,9 @@ handle_interrupt:
         bne a0, t1, application_interrupt_handler
 
         portUPDATE_MTIMER_COMPARE_REGISTER
-        call xTaskIncrementTick
+        portasmINCREMENT_TICK
         beqz a0, processed_source       /* Don't switch context if incrementing tick didn't unblock a task. */
-        call vTaskSwitchContext
+        portasmSWITCH_CONTEXT
         j processed_source
 
 #endif /* portasmHAS_MTIME */
@@ -394,7 +454,7 @@ handle_exception:
     /* a0 contains mcause. */
     li t0, 11                                   /* 11 == environment call. */
     bne a0, t0, application_exception_handler   /* Not an M environment call, so some other exception. */
-    call vTaskSwitchContext
+    portasmSWITCH_CONTEXT
     j processed_source
 
 application_exception_handler:

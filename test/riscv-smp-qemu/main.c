@@ -1,5 +1,33 @@
+/*
+ * FreeRTOS Kernel <DEVELOPMENT BRANCH>
+ * Copyright (C) 2021 Amazon.com, Inc. or its affiliates. All Rights Reserved.
+ *
+ * SPDX-License-Identifier: MIT
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy of
+ * this software and associated documentation files (the "Software"), to deal in
+ * the Software without restriction, including without limitation the rights to
+ * use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of
+ * the Software, and to permit persons to whom the Software is furnished to do so,
+ * subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in all
+ * copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS
+ * FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
+ * COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
+ * IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+ * CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+ *
+ * https://www.FreeRTOS.org
+ * https://github.com/FreeRTOS
+ *
+ */
+
 /* Two-core test of the RISC-V SMP port on QEMU virt.
- * Positive cases must all pass.  Build with -DNEGATIVE to remove the
+ * Positive cases must all pass.  Define NEGATIVE to remove the
  * protection from the shared-counter tests: they must then fail, which shows
  * the tests can detect a broken lock. */
 #include <stdint.h>
@@ -20,11 +48,11 @@ static SemaphoreHandle_t xPrintMutex;
 
 static void prvPutc( char c ) { while( ( UART[ 5 ] & 0x20 ) == 0 ) { } UART[ 0 ] = ( uint8_t ) c; }
 static void prvPuts( const char * s ) { while( *s ) prvPutc( *s++ ); }
-static void prvPutu( unsigned long v ) { char b[ 24 ]; int i = 0; do { b[ i++ ] = ( char ) ( '0' + v % 10 ); v /= 10; } while( v ); while( i ) prvPutc( b[ --i ] ); }
+static void prvPutUnsigned( unsigned long v ) { char b[ 24 ]; int i = 0; do { b[ i++ ] = ( char ) ( '0' + v % 10 ); v /= 10; } while( v ); while( i ) prvPutc( b[ --i ] ); }
 
 static void prvExit( int pass ) { *TESTDEV = pass ? 0x5555U : ( ( 1U << 16 ) | 0x3333U ); for( ; ; ) { } }
 
-void vAssertCalled( const char * f, int l ) { taskDISABLE_INTERRUPTS(); prvPuts( "ASSERT " ); prvPuts( f ); prvPutc( ':' ); prvPutu( ( unsigned long ) l ); prvPutc( '\n' ); prvExit( 0 ); }
+void vAssertCalled( const char * f, int l ) { taskDISABLE_INTERRUPTS(); prvPuts( "ASSERT " ); prvPuts( f ); prvPutc( ':' ); prvPutUnsigned( ( unsigned long ) l ); prvPutc( '\n' ); prvExit( 0 ); }
 void vTaskReturned( void ) { configASSERT( 0 ); }
 void vApplicationStackOverflowHook( TaskHandle_t t, char * n ) { ( void ) t; prvPuts( "STACK OVERFLOW " ); prvPuts( n ); prvExit( 0 ); }
 void vApplicationMallocFailedHook( void ) { prvPuts( "MALLOC FAILED\n" ); prvExit( 0 ); }
@@ -32,7 +60,7 @@ void vApplicationMallocFailedHook( void ) { prvPuts( "MALLOC FAILED\n" ); prvExi
 static int xFailures = 0;
 static void prvReport( const char * name, int ok, unsigned long got, unsigned long want )
 {
-    prvPuts( ok ? "PASS " : "FAIL " ); prvPuts( name ); prvPuts( " got=" ); prvPutu( got ); prvPuts( " want=" ); prvPutu( want ); prvPutc( '\n' );
+    prvPuts( ok ? "PASS " : "FAIL " ); prvPuts( name ); prvPuts( " got=" ); prvPutUnsigned( got ); prvPuts( " want=" ); prvPutUnsigned( want ); prvPutc( '\n' );
     if( !ok ) xFailures++;
 }
 
@@ -177,7 +205,7 @@ static void prvController( void * pv )
 
 int main( void )
 {
-    prvPuts( "riscv smp test: cores=" ); prvPutu( configNUMBER_OF_CORES ); prvPutc( '\n' );
+    prvPuts( "riscv smp test: cores=" ); prvPutUnsigned( configNUMBER_OF_CORES ); prvPutc( '\n' );
     ( void ) xPrintMutex;
     xTaskCreateAffinitySet( prvController, "ctl", configMINIMAL_STACK_SIZE * 2, NULL, 3, 1U << 0, NULL );
     vTaskStartScheduler();

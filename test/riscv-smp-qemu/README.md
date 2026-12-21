@@ -1,5 +1,7 @@
 # RISC-V SMP port: two-core test on QEMU virt
 
+<!-- cspell:ignore virt noipi DNEGATIVE -->
+
 Not part of the upstream PR (drop this directory before opening it upstream).
 
     ./build.sh test && ./run.sh out/test.elf                       # expect ALL PASS, exit 0

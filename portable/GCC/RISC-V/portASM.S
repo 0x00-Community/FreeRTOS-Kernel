@@ -79,6 +79,14 @@ definitions. */
     #define portasmHAS_SIFIVE_CLINT 0
 #endif
 
+/* Set portasmMTIMECMP_32BIT_ACCESS to 1 in freertos_risc_v_chip_specific_extensions.h
+ * on a 64-bit core whose timer compare register only takes 32-bit accesses
+ * (for example the T-Head C9xx CLINT, where a 64-bit store only writes the low
+ * word). */
+#ifndef portasmMTIMECMP_32BIT_ACCESS
+    #define portasmMTIMECMP_32BIT_ACCESS 0
+#endif
+
 .global xPortStartFirstTask
 .global pxPortInitialiseStack
 .global freertos_risc_v_trap_handler
@@ -152,7 +160,15 @@ definitions. */
 
         /* Update the 64-bit mtimer compare match value. */
         ld t2, 0(a1)                /* Load ullNextTime into t2. */
-        sd t2, 0(a0)                /* Store ullNextTime into compare register. */
+        #if( portasmMTIMECMP_32BIT_ACCESS != 0 )
+            li t4, -1
+            srli t3, t2, 32         /* High word of ullNextTime. */
+            sw t4, 0(a0)            /* Low word no smaller than old value to start with - will be overwritten below. */
+            sw t3, 4(a0)            /* Store high word of ullNextTime into compare register.  No smaller than new value. */
+            sw t2, 0(a0)            /* Store low word of ullNextTime into compare register. */
+        #else
+            sd t2, 0(a0)            /* Store ullNextTime into compare register. */
+        #endif
         ld t0, uxTimerIncrementsForOneTick  /* Load the value of ullTimerIncrementForOneTick into t0 (could this be optimized by storing in an array next to pullNextTime?). */
         add t4, t0, t2              /* Add ullNextTime to the timer increments for one tick. */
         sd t4, 0(a1)                /* Store ullNextTime. */

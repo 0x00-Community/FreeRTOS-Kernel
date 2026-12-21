@@ -36,6 +36,9 @@
  *
  * + Configuration, in FreeRTOSConfig.h:
  *   - configNUMBER_OF_CORES: the number of harts that run FreeRTOS.
+ *     portASM.S does not include FreeRTOSConfig.h, so the same value must
+ *     also be given to the assembler (for example -DconfigNUMBER_OF_CORES=2).
+ *     A mismatch fails to link (pxCurrentTCB or pxCurrentTCBs is undefined).
  *   - configISR_STACK_SIZE_WORDS: required.  The port allocates one interrupt
  *     stack of this size for each core.  The linker script stack top
  *     (__freertos_irq_stack_top) is not used.
@@ -48,7 +51,10 @@
  *     single core.  The tick interrupt is generated on core 0 only, using the
  *     mtimecmp register of hart 0.  A chip that cannot use the default timer
  *     set up can provide its own vPortSetupTimerInterrupt(), which is a weak
- *     function.
+ *     function.  On a 64-bit core whose CLINT only takes 32-bit accesses,
+ *     define portasmMTIMECMP_32BIT_ACCESS to 1 in
+ *     freertos_risc_v_chip_specific_extensions.h so that the tick handler
+ *     writes mtimecmp as two 32-bit words.
  *   - configUSE_PORT_OPTIMISED_TASK_SELECTION must be 0 (the default for SMP).
  *
  * + Trap vector: every core must point mtvec at freertos_risc_v_trap_handler

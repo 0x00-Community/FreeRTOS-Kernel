@@ -36,7 +36,8 @@ _Ref 8.4.1_
  - pxCurrentTCB(s) is defined with external linkage but it is only referenced
    from the assembly code in the port files. Therefore, adding a declaration in
    header file is not useful as the assembly code will still need to declare it
-   separately.
+   separately. The same applies to xISRStackTops, the per-core interrupt stack
+   tops of the GCC RISC-V port.
 
 _Ref 8.4.2_
  - xQueueRegistry is defined with external linkage because it is accessed by the

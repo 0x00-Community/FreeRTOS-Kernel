@@ -215,12 +215,12 @@ typedef portUBASE_TYPE   TickType_t;
     #define portENTER_CRITICAL_FROM_ISR()             vTaskEnterCriticalFromISR()
     #define portEXIT_CRITICAL_FROM_ISR( x )           vTaskExitCriticalFromISR( x )
 
-    #define portTASK_LOCK                             ( ( UBaseType_t ) 0U )
-    #define portISR_LOCK                              ( ( UBaseType_t ) 1U )
-    #define portGET_TASK_LOCK( xCoreID )              vPortRecursiveLock( ( xCoreID ), portTASK_LOCK, pdTRUE )
-    #define portRELEASE_TASK_LOCK( xCoreID )          vPortRecursiveLock( ( xCoreID ), portTASK_LOCK, pdFALSE )
-    #define portGET_ISR_LOCK( xCoreID )               vPortRecursiveLock( ( xCoreID ), portISR_LOCK, pdTRUE )
-    #define portRELEASE_ISR_LOCK( xCoreID )           vPortRecursiveLock( ( xCoreID ), portISR_LOCK, pdFALSE )
+    #define portTASK_LOCK    ( ( UBaseType_t ) 0U )
+    #define portISR_LOCK     ( ( UBaseType_t ) 1U )
+    #define portGET_TASK_LOCK( xCoreID )        vPortRecursiveLock( ( xCoreID ), portTASK_LOCK, pdTRUE )
+    #define portRELEASE_TASK_LOCK( xCoreID )    vPortRecursiveLock( ( xCoreID ), portTASK_LOCK, pdFALSE )
+    #define portGET_ISR_LOCK( xCoreID )         vPortRecursiveLock( ( xCoreID ), portISR_LOCK, pdTRUE )
+    #define portRELEASE_ISR_LOCK( xCoreID )     vPortRecursiveLock( ( xCoreID ), portISR_LOCK, pdFALSE )
 
     /* Called by each secondary core, after its own initialisation, to enter
      * the scheduler.  Does not return. */

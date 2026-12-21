@@ -77,6 +77,9 @@ static __attribute__( ( aligned( 16 ) ) ) StackType_t xISRStack[ configNUMBER_OF
 
 /* Top of the interrupt stack of each core, indexed by core ID. Filled in by
  * xPortStartScheduler() before any core uses it. */
+/* MISRA Ref 8.4.1 [Declaration shall be visible] */
+/* More details at: https://github.com/FreeRTOS/FreeRTOS-Kernel/blob/main/MISRA.md#rule-84 */
+/* coverity[misra_c_2012_rule_8_4_violation] */
 StackType_t xISRStackTops[ configNUMBER_OF_CORES ] = { 0 };
 
     #define portISR_STACK_FILL_BYTE    0xee
@@ -88,10 +91,10 @@ const StackType_t xISRStackTop = ( StackType_t ) &( xISRStack[ configISR_STACK_S
  * the task stacks, and so will legitimately appear in many positions within
  * the ISR stack. */
     #define portISR_STACK_FILL_BYTE    0xee
-#else
+#else  /* if ( configNUMBER_OF_CORES > 1 ) */
     extern const uint32_t __freertos_irq_stack_top[];
     const StackType_t xISRStackTop = ( StackType_t ) __freertos_irq_stack_top;
-#endif
+#endif /* if ( configNUMBER_OF_CORES > 1 ) */
 
 /*
  * Setup the timer to generate the tick interrupts.  The implementation in this
